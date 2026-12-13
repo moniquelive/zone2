@@ -186,6 +186,7 @@ func TestExecuteOperations(t *testing.T) {
 	}{
 		{name: "main status", operation: "main-status", client: fakeAVRClient{mainPower: 1}, wantOutput: "on\n"},
 		{name: "standby", operation: "decode-status", client: fakeAVRClient{incomingErr: errors.New("audio asleep")}, wantOutput: "off\n"},
+		{name: "no audio detected", operation: "decode-status", client: fakeAVRClient{mainPower: 1, incomingFormat: 0x15, incomingChannels: 0x21, decodeQueryErr: errors.New("no audio")}, wantOutput: "off\n"},
 		{name: "decode status non-stereo short circuits", operation: "decode-status", client: fakeAVRClient{mainPower: 1, incomingChannels: 0x0A, decodeMode: protocol.DecodeFiveSevenChStereo}, wantOutput: "off\n"},
 		{name: "decode status stereo", operation: "decode-status", client: fakeAVRClient{mainPower: 1, incomingChannels: 0x02, decodeMode: protocol.DecodeFiveSevenChStereo}, wantOutput: "on\n"},
 		{name: "decode status plain stereo", operation: "decode-status", client: fakeAVRClient{mainPower: 1, incomingChannels: 0x02, decodeMode: protocol.DecodeStereo}, wantOutput: "off\n"},

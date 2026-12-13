@@ -270,6 +270,10 @@ func TestClientQueriesSendExpectedCommands(t *testing.T) {
 			format, channels, err := c.QueryIncomingAudioFormat(time.Second)
 			return []byte{format, channels}, err
 		}, want: []byte{0x00, channelConfigStereo}},
+		{name: "no audio detected", command: cmdIncomingFormat, payload: []byte{0x15, 0x21}, query: func(c *Client) ([]byte, error) {
+			format, channels, err := c.QueryIncomingAudioFormat(time.Second)
+			return []byte{format, channels}, err
+		}, want: []byte{0x15, 0x21}},
 		{name: "main power", command: cmdMainPower, payload: []byte{0x01}, query: func(c *Client) ([]byte, error) {
 			value, err := c.QueryMainPower(time.Second)
 			return []byte{value}, err
@@ -350,7 +354,8 @@ func TestInvalidStatesAreNotReportedAsOff(t *testing.T) {
 	}{
 		{cmdMainPower, []byte{0xFF}},
 		{cmdMainPower, []byte{0, 1}},
-		{cmdIncomingFormat, []byte{0x15, 0x21}},
+		{cmdIncomingFormat, []byte{0x15, 0x02}},
+		{cmdIncomingFormat, []byte{0x00, 0x21}},
 		{cmdIncomingFormat, []byte{0, 0xFF}},
 		{cmdStereoDecode, []byte{0xFF}},
 	} {

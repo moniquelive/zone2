@@ -75,7 +75,7 @@ Flags:
 
 `status`, `main-status` and `decode-status` make up to three attempts on transient errors, each on a fresh WebSocket. The timeout includes connection, handshake, requests and pauses (up to 200 ms each). Failed reads return a nonzero exit code without printing a state. No previous result is cached.
 
-`decode-status` checks main power first. Confirmed standby or a valid non-stereo input returns `off` without querying the stereo decode mode. Zone 2 is independent of main power. Writes are never replayed after a connection failure, and a `MODE` press must be confirmed before advancing again.
+`decode-status` checks main power first. Confirmed standby, an explicit no-audio response (`15 21`), or a valid non-stereo input returns `off` without querying the stereo decode mode. Zone 2 is independent of main power. Writes are never replayed after a connection failure, and a `MODE` press must be confirmed before advancing again.
 
 Decode mode commands act on the live stereo `Decode Mode` field. The tool reads the current decode mode, calculates the remaining `MODE` button presses in the AVR's cycle, sends one press at a time, and verifies each state transition before continuing. These commands require the current incoming audio to be stereo.
 

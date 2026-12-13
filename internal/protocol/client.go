@@ -240,8 +240,11 @@ func validPayload(command byte, data []byte) bool {
 	case cmdStereoDecode:
 		return data[0] >= 0x01 && data[0] <= 0x10
 	case cmdIncomingFormat:
-		// SH289E 0x43: exclude unsupported/undetected streams and unknown layouts.
 		format, channels := data[0], data[1]
+		// SH289E 0x43: the XR-6 reports both fields as undetected when idle.
+		if format == 0x15 && channels == 0x21 {
+			return true
+		}
 		return (format <= 0x10 || format == 0x13 || format >= 0x16 && format <= 0x19) &&
 			(channels <= 0x1F || channels >= 0x30 && channels <= 0x38)
 	}
