@@ -69,9 +69,13 @@ Flags:
 
 - `-host` (required, e.g. `192.168.1.50`)
 - `-mode` (`on|off|toggle|status|main-status|decode-on|decode-off|decode-status`)
-- `-timeout` (default: `4s`)
-- `-verify` (default: `20`, only used for writes)
-- `-verbose` (prints raw TX/RX frames)
+- `-timeout` (default: `4s`, total budget for status modes, per socket operation for writes)
+- `-verify` (default: `20`, range: `1`–`100`, only used for writes)
+- `-verbose` (prints connection and query timings, attempts, errors and raw TX/RX frames to stderr)
+
+`status`, `main-status` and `decode-status` make up to three attempts on transient errors, each on a fresh WebSocket. The timeout includes connection, handshake, requests and pauses (up to 200 ms each). Failed reads return a nonzero exit code without printing a state. No previous result is cached.
+
+`decode-status` checks main power first. Confirmed standby or a valid non-stereo input returns `off` without querying the stereo decode mode. Zone 2 is independent of main power. Writes are never replayed after a connection failure, and a `MODE` press must be confirmed before advancing again.
 
 Decode mode commands act on the live stereo `Decode Mode` field. The tool reads the current decode mode, calculates the remaining `MODE` button presses in the AVR's cycle, sends one press at a time, and verifies each state transition before continuing. These commands require the current incoming audio to be stereo.
 
@@ -125,6 +129,7 @@ command_line:
       command_on: "/config/bin/zone2 -host YOUR_AVR_IP -mode on -timeout 4s -verify 20"
       command_off: "/config/bin/zone2 -host YOUR_AVR_IP -mode off -timeout 4s -verify 20"
       command_state: "/config/bin/zone2 -host YOUR_AVR_IP -mode status -timeout 4s"
+      availability: "{{ value | trim | lower in ['on', 'off'] }}"
       value_template: "{{ value | trim | lower == 'on' }}"
       scan_interval: 10
   - switch:
@@ -133,6 +138,7 @@ command_line:
       command_on: "/config/bin/zone2 -host YOUR_AVR_IP -mode decode-on -timeout 4s -verify 20"
       command_off: "/config/bin/zone2 -host YOUR_AVR_IP -mode decode-off -timeout 4s -verify 20"
       command_state: "/config/bin/zone2 -host YOUR_AVR_IP -mode decode-status -timeout 4s"
+      availability: "{{ value | trim | lower in ['on', 'off'] }}"
       value_template: "{{ value | trim | lower == 'on' }}"
       scan_interval: 10
 ```
