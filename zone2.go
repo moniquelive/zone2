@@ -26,6 +26,8 @@ type websocketDialer interface {
 	DialContext(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error)
 }
 
+const modes = "on|off|toggle|status|main-status|main-on|main-off|decode-on|decode-off|decode-status"
+
 type avrClient interface {
 	QueryMainPower(time.Duration) (byte, error)
 	QueryIncomingAudioFormat(time.Duration) (byte, byte, error)
@@ -43,16 +45,18 @@ func main() {
 
 func run(args []string, output io.Writer, dialer websocketDialer) error {
 	flags := flag.NewFlagSet("zone2", flag.ContinueOnError)
-	flags.SetOutput(output)
+	var usage strings.Builder
+	flags.SetOutput(&usage)
 
 	host := flags.String("host", "", "AVR host/IP")
-	mode := flags.String("mode", "toggle", "on|off|toggle|status|main-status|decode-on|decode-off|decode-status")
-	timeout := flags.Duration("timeout", 4*time.Second, "Total timeout for status modes; socket timeout for writes")
-	verifyAttempts := flags.Int("verify", 20, "Verification attempts after a write")
+	mode := flags.String("mode", "toggle", modes+" (on/off/toggle control Zone 2; main-on/main-off control Zone 1)")
+	timeout := flags.Duration("timeout", 4*time.Second, "Total status timeout; socket timeout for writes (main power capped at 22s total)")
+	verifyAttempts := flags.Int("verify", 20, "Verification attempts after a write (1-100)")
 	verbose := flags.Bool("verbose", false, "Print timings and RX/TX frames to stderr")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			_, err = io.WriteString(output, usage.String())
+			return err
 		}
 		return err
 	}
@@ -62,7 +66,7 @@ func run(args []string, output io.Writer, dialer websocketDialer) error {
 
 	operation := strings.ToLower(strings.TrimSpace(*mode))
 	if !validOperation(operation) {
-		return fmt.Errorf("mode must be on|off|toggle|status|main-status|decode-on|decode-off|decode-status")
+		return fmt.Errorf("mode must be %s", modes)
 	}
 	if *timeout <= 0 {
 		return fmt.Errorf("timeout must be positive: %s", *timeout)
@@ -76,7 +80,23 @@ func run(args []string, output io.Writer, dialer websocketDialer) error {
 		}
 	}
 
-	address, err := wsHost(*host)
+	if operation == "main-on" || operation == "main-off" {
+		address, err := receiverAddress(*host, "50000")
+		if err != nil {
+			return err
+		}
+		target := byte(0)
+		if operation == "main-on" {
+			target = 1
+		}
+		if err := protocol.SetMainPower(address, target, *timeout, *verifyAttempts, *verbose); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(output, protocol.PowerState(target))
+		return err
+	}
+
+	address, err := receiverAddress(*host, "50001")
 	if err != nil {
 		return err
 	}
@@ -91,18 +111,16 @@ func run(args []string, output io.Writer, dialer websocketDialer) error {
 	end := start.Add(*timeout)
 	for attempt := 1; ; attempt++ {
 		now := time.Now()
-		left := time.Duration(attempts - attempt)
-		remaining := end.Sub(now)
-		if remaining <= left*backoff {
+		left := attempts - attempt
+		deadline := protocol.AttemptDeadline(now, end, left, backoff)
+		if !deadline.After(now) {
 			return errors.Join(context.DeadlineExceeded, err)
 		}
-		// Reserve the pauses as well as a share of the budget for later attempts.
-		deadline := now.Add((remaining - left*backoff) / (left + 1))
 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		conn, resp, dialErr := dialer.DialContext(ctx, u.String(), nil)
 		cancel()
 		if *verbose {
-			log.Printf("mode=%s attempt=%d connect=%s error=%v", operation, attempt, time.Since(now), dialErr)
+			log.Printf("mode=%s protocol=ws attempt=%d connect=%s remaining=%s error=%v", operation, attempt, time.Since(now), time.Until(deadline), dialErr)
 		}
 		var result strings.Builder
 		err = dialErr
@@ -117,7 +135,7 @@ func run(args []string, output io.Writer, dialer websocketDialer) error {
 			err = fmt.Errorf("WebSocket handshake HTTP %d: %w", resp.StatusCode, err)
 		}
 		if *verbose {
-			log.Printf("mode=%s attempt=%d total=%s error=%v", operation, attempt, time.Since(start), err)
+			log.Printf("mode=%s protocol=ws attempt=%d total=%s remaining=%s error=%v", operation, attempt, time.Since(start), max(0, time.Until(end)), err)
 		}
 		if err == nil {
 			_, err = io.WriteString(output, result.String())
@@ -126,30 +144,29 @@ func run(args []string, output io.Writer, dialer websocketDialer) error {
 		if left == 0 || !retryable(err, resp) || time.Until(end) <= backoff {
 			return err
 		}
+		if *verbose {
+			log.Printf("mode=%s protocol=ws retry_in=%s reason=%v", operation, backoff, err)
+		}
 		time.Sleep(backoff)
 	}
 }
 
 func retryable(err error, resp *http.Response) bool {
 	if errors.Is(err, websocket.ErrBadHandshake) {
-		return resp == nil || resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests
+		return resp == nil || resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout
 	}
-	var netErr net.Error
-	var closeErr *websocket.CloseError
-	return errors.As(err, &netErr) || errors.As(err, &closeErr) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, protocol.ErrInvalidState)
+	return protocol.Transient(err)
 }
 
 func execute(operation string, client avrClient, timeout time.Duration, verifyAttempts int, output io.Writer) error {
-	if !validOperation(operation) {
-		return fmt.Errorf("unsupported operation: %q", operation)
-	}
-
 	switch operation {
 	case "main-status":
 		state, err := client.QueryMainPower(timeout)
 		if err != nil {
 			return err
+		}
+		if state > 1 {
+			return fmt.Errorf("invalid main power: 0x%02X", state)
 		}
 		_, err = fmt.Fprintln(output, protocol.PowerState(state))
 		return err
@@ -182,6 +199,10 @@ func execute(operation string, client avrClient, timeout time.Duration, verifyAt
 
 		_, err = fmt.Fprintln(output, protocol.DecodeModeState(updated))
 		return err
+	case "status", "on", "off", "toggle":
+		// Only Zone 2 operations may reach the model update below.
+	default:
+		return fmt.Errorf("unsupported operation: %q", operation)
 	}
 
 	model, err := client.QueryZone2Model(timeout)
@@ -258,7 +279,7 @@ func ensureStereoInput(client avrClient, timeout time.Duration) error {
 
 func validOperation(operation string) bool {
 	switch operation {
-	case "on", "off", "toggle", "status", "main-status", "decode-on", "decode-off", "decode-status":
+	case "on", "off", "toggle", "status", "main-status", "main-on", "main-off", "decode-on", "decode-off", "decode-status":
 		return true
 	default:
 		return false
@@ -267,14 +288,14 @@ func validOperation(operation string) bool {
 
 func isWriteOperation(operation string) bool {
 	switch operation {
-	case "on", "off", "toggle", "decode-on", "decode-off":
+	case "on", "off", "toggle", "main-on", "main-off", "decode-on", "decode-off":
 		return true
 	default:
 		return false
 	}
 }
 
-func wsHost(host string) (string, error) {
+func receiverAddress(host, defaultPort string) (string, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return "", fmt.Errorf("-host is required (AVR host/IP)")
@@ -287,14 +308,14 @@ func wsHost(host string) (string, error) {
 	}
 
 	if address, err := netip.ParseAddr(host); err == nil {
-		return net.JoinHostPort(address.String(), "50001"), nil
+		return net.JoinHostPort(address.String(), defaultPort), nil
 	}
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		address, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
 		if err != nil {
 			return "", fmt.Errorf("invalid AVR host: %q", host)
 		}
-		return net.JoinHostPort(address.String(), "50001"), nil
+		return net.JoinHostPort(address.String(), defaultPort), nil
 	}
 
 	if name, port, err := net.SplitHostPort(host); err == nil {
@@ -311,5 +332,5 @@ func wsHost(host string) (string, error) {
 		return "", fmt.Errorf("invalid AVR host and port: %q", host)
 	}
 
-	return net.JoinHostPort(host, "50001"), nil
+	return net.JoinHostPort(host, defaultPort), nil
 }
