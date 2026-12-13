@@ -126,7 +126,7 @@ func TestStateFormatting(t *testing.T) {
 		{name: "zone2 on", got: Zone2State(1), want: "on"},
 		{name: "zone2 unknown is safe off", got: Zone2State(0xFF), want: "off"},
 		{name: "main on", got: PowerState(1), want: "on"},
-		{name: "main unknown is safe off", got: PowerState(2), want: "off"},
+		{name: "main unknown is not standby", got: PowerState(2), want: "unknown"},
 		{name: "decode switch on", got: DecodeModeState(DecodeFiveSevenChStereo), want: "on"},
 		{name: "other decode mode off", got: DecodeModeState(DecodeStereo), want: "off"},
 	} {

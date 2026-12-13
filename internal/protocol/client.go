@@ -70,11 +70,14 @@ func Zone2State(status byte) string {
 }
 
 func PowerState(status byte) string {
-	if status == 1 {
+	switch status {
+	case 0:
+		return "off"
+	case 1:
 		return "on"
+	default:
+		return "unknown"
 	}
-
-	return "off"
 }
 
 func DecodeModeState(mode byte) string {
@@ -209,13 +212,17 @@ func (c *Client) queryPayload(command byte, operation string, length int, timeou
 		var rejected error
 		for _, msg := range messages {
 			status, data, err := parseResponse(msg, command)
+			if command == cmdMainPower {
+				if err != nil {
+					return nil, err
+				}
+				return mainPowerPayload(status, data)
+			}
 			switch {
 			case err != nil:
 				invalid = err
-			case status == 0x85:
-				rejected = fmt.Errorf("%s query: %w", operation, ErrInvalidState)
 			case status != 0:
-				rejected = fmt.Errorf("%s query failed: status=0x%02X", operation, status)
+				rejected = queryError(operation, status)
 			case len(data) < length:
 				invalid = fmt.Errorf("%s payload too short: %d", operation, len(data))
 			case len(data) != length || !validPayload(command, data):
@@ -231,10 +238,25 @@ func (c *Client) queryPayload(command byte, operation string, length int, timeou
 	}
 }
 
+func mainPowerPayload(status byte, data []byte) ([]byte, error) {
+	if status != 0 {
+		return nil, queryError("main power", status)
+	}
+	if len(data) != 1 || data[0] > 1 {
+		return nil, fmt.Errorf("invalid main power payload: % X", data)
+	}
+	return data, nil
+}
+
+func queryError(operation string, status byte) error {
+	if status == 0x85 {
+		return fmt.Errorf("%s query: %w", operation, ErrInvalidState)
+	}
+	return fmt.Errorf("%s query failed: status=0x%02X", operation, status)
+}
+
 func validPayload(command byte, data []byte) bool {
 	switch command {
-	case cmdMainPower:
-		return data[0] <= 1
 	case cmdZone2:
 		return data[1] <= 1
 	case cmdStereoDecode:
@@ -465,14 +487,18 @@ func (c *Client) sendCommand(command byte, data []byte, timeout time.Duration) e
 	if err := c.conn.SetWriteDeadline(c.limit(time.Now().Add(timeout))); err != nil {
 		return err
 	}
-	packet := make([]byte, 0, 5+len(data))
-	packet = append(packet, 0x21, 0x01, command, byte(len(data)))
-	packet = append(packet, data...)
-	packet = append(packet, 0x0D)
+	packet := commandPacket(command, data)
 	if c.verbose {
 		log.Printf("TX: % X", packet)
 	}
 	return c.conn.WriteMessage(websocket.BinaryMessage, packet)
+}
+
+func commandPacket(command byte, data []byte) []byte {
+	packet := make([]byte, 0, 5+len(data))
+	packet = append(packet, 0x21, 0x01, command, byte(len(data)))
+	packet = append(packet, data...)
+	return append(packet, 0x0D)
 }
 
 func (c *Client) readMessagesForCommand(command byte, deadline time.Time) ([][]byte, error) {
@@ -480,7 +506,10 @@ func (c *Client) readMessagesForCommand(command byte, deadline time.Time) ([][]b
 	if err := c.conn.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
-	for {
+	for batch := 0; ; batch++ {
+		if command == cmdMainPower && batch == 16 {
+			return nil, errors.New("too many unrelated WebSocket messages waiting for main power")
+		}
 		if !time.Now().Before(deadline) {
 			return nil, fmt.Errorf("timed out waiting for command 0x%02X: %w", command, os.ErrDeadlineExceeded)
 		}
@@ -511,12 +540,21 @@ func (c *Client) readMessagesForCommand(command byte, deadline time.Time) ([][]b
 		}
 
 		matching := make([][]byte, 0, len(frames))
+		consumed := 0
 		for _, frame := range frames {
+			consumed += len(frame)
+			if command == cmdMainPower && frame[1] == 2 {
+				continue
+			}
 			if len(frame) >= 3 && frame[2] == command {
 				matching = append(matching, frame)
 			}
 		}
 		if len(matching) > 0 {
+			// Do not accept a power state recovered from inside a corrupt frame.
+			if command == cmdMainPower && consumed != len(msg) {
+				return nil, errors.New("invalid framing around main power response")
+			}
 			return matching, nil
 		}
 	}
